@@ -194,23 +194,15 @@ def match_and_format(model_embs, img_normed, img_meta, hub_scores_arr):
     return results
 
 
-def match_exclusive(model_embs, img_normed, img_meta, top_k):
-    """Assign images to models exclusively — each image can only go to one model."""
-    models = sorted(model_embs.keys())
-    # (n_images, n_models) similarity matrix
-    sim_matrix = np.column_stack([img_normed @ model_embs[m] for m in models])
-
-    # Build all (score, image_idx, model_idx) triples
+def _match_exclusive_greedy(sim_matrix, top_k):
+    """Greedy fallback for exclusive top-k assignment."""
     n_images, n_models = sim_matrix.shape
-    # Flatten and sort descending; use negative index as tiebreaker for determinism
     flat = sim_matrix.ravel()
     # Stable sort: primary by score (descending), secondary by flat index (ascending) for ties
     order = np.argsort(-flat, kind='stable')
 
-    assigned = {}  # model_idx -> list of (image_idx, score)
-    taken = set()  # image indices already claimed
-    for model_idx in range(n_models):
-        assigned[model_idx] = []
+    assigned = {model_idx: [] for model_idx in range(n_models)}
+    taken = set()
 
     for flat_idx in order:
         img_idx = int(flat_idx // n_models)
@@ -224,6 +216,55 @@ def match_exclusive(model_embs, img_normed, img_meta, top_k):
         # Stop early when all models are full
         if all(len(v) >= top_k for v in assigned.values()):
             break
+
+    return assigned
+
+
+def _match_exclusive_hungarian(sim_matrix, top_k):
+    """Optimal maximum-weight bipartite matching via Hungarian / Jonker-Volgenant algorithm."""
+    from scipy.optimize import linear_sum_assignment
+
+    n_images, n_models = sim_matrix.shape
+    assigned = {model_idx: [] for model_idx in range(n_models)}
+    if n_images == 0 or n_models == 0 or top_k <= 0:
+        return assigned
+
+    # Replicate each model column top_k times so each model claims up to top_k distinct images
+    expanded = np.repeat(sim_matrix, top_k, axis=1)
+    row_ind, col_ind = linear_sum_assignment(-expanded)
+
+    for img_idx, col_idx in zip(row_ind, col_ind):
+        model_idx = int(col_idx // top_k)
+        assigned[model_idx].append((int(img_idx), float(sim_matrix[img_idx, model_idx])))
+
+    # Rank each model's assigned images by descending similarity (ascending index tie-break)
+    for model_idx in assigned:
+        assigned[model_idx].sort(key=lambda pair: (-pair[1], pair[0]))
+
+    return assigned
+
+
+def match_exclusive(model_embs, img_normed, img_meta, top_k, use_hungarian=True):
+    """Assign images to models exclusively — each image can only go to one model.
+
+    When use_hungarian=True (default), solves the global maximum-weight bipartite
+    matching problem using scipy.optimize.linear_sum_assignment, falling back to
+    greedy assignment if scipy is unavailable.
+    """
+    models = sorted(model_embs.keys())
+    if not models or top_k <= 0 or len(img_normed) == 0:
+        return {model: [] for model in models}
+
+    # (n_images, n_models) similarity matrix
+    sim_matrix = np.column_stack([img_normed @ model_embs[m] for m in models])
+
+    if use_hungarian:
+        try:
+            assigned = _match_exclusive_hungarian(sim_matrix, top_k)
+        except ImportError:
+            assigned = _match_exclusive_greedy(sim_matrix, top_k)
+    else:
+        assigned = _match_exclusive_greedy(sim_matrix, top_k)
 
     results = {}
     for mi, model in enumerate(models):

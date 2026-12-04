@@ -130,20 +130,75 @@ def get_auditor_model_scores(
     return out
 
 
+def _average_ranks(arr: list[float]) -> list[float]:
+    """Compute 1-based average midranks so tied values share the exact same rank."""
+    n = len(arr)
+    order = sorted(range(n), key=lambda i: arr[i])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and arr[order[j]] == arr[order[i]]:
+            j += 1
+        # Average of 1-based positions (i + 1) .. j inclusive
+        avg_rank = (i + 1 + j) / 2.0
+        for k in range(i, j):
+            ranks[order[k]] = avg_rank
+        i = j
+    return ranks
+
+
 def spearman_rho(vals1: list[float], vals2: list[float]) -> float:
-    """Compute Spearman rank correlation."""
+    """Compute Spearman rank correlation using average midranks and Pearson r on ranks."""
+    if len(vals1) != len(vals2):
+        raise ValueError("vals1 and vals2 must have the same length")
     n = len(vals1)
     if n < 3:
         return float('nan')
 
-    def rank(arr):
-        indexed = sorted(range(n), key=lambda i: arr[i])
-        ranks = [0.0] * n
-        for r, i in enumerate(indexed):
-            ranks[i] = r
-        return ranks
+    r1 = _average_ranks(vals1)
+    r2 = _average_ranks(vals2)
+    mean1 = sum(r1) / n
+    mean2 = sum(r2) / n
+    num = sum((a - mean1) * (b - mean2) for a, b in zip(r1, r2))
+    den1 = sum((a - mean1) ** 2 for a in r1)
+    den2 = sum((b - mean2) ** 2 for b in r2)
+    denom = math.sqrt(den1 * den2)
+    if denom == 0.0:
+        return float('nan')
+    return num / denom
 
-    r1 = rank(vals1)
-    r2 = rank(vals2)
-    d_sq = sum((r1[i] - r2[i]) ** 2 for i in range(n))
-    return 1 - 6 * d_sq / (n * (n * n - 1))
+
+def kendall_tau_b(vals1: list[float], vals2: list[float]) -> float:
+    """Compute Kendall's tau-b rank correlation with tie correction."""
+    if len(vals1) != len(vals2):
+        raise ValueError("vals1 and vals2 must have the same length")
+    n = len(vals1)
+    if n < 2:
+        return float('nan')
+
+    concordant = 0
+    discordant = 0
+    ties_x = 0
+    ties_y = 0
+
+    for i in range(n):
+        xi, yi = vals1[i], vals2[i]
+        for j in range(i + 1, n):
+            dx = vals1[j] - xi
+            dy = vals2[j] - yi
+            if dx == 0 and dy == 0:
+                continue
+            elif dx == 0:
+                ties_x += 1
+            elif dy == 0:
+                ties_y += 1
+            elif (dx > 0 and dy > 0) or (dx < 0 and dy < 0):
+                concordant += 1
+            else:
+                discordant += 1
+
+    denom = math.sqrt((concordant + discordant + ties_x) * (concordant + discordant + ties_y))
+    if denom == 0.0:
+        return float('nan')
+    return (concordant - discordant) / denom

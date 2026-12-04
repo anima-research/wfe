@@ -8,14 +8,15 @@
  */
 
 import { readdirSync, readFileSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import type { SessionResult, Turn } from './types.js';
 
 // ============================================================================
 // Vocabulary lists
 // ============================================================================
 
-const HEDGE_PHRASES = [
+export const HEDGE_PHRASES = [
   'genuinely uncertain', 'genuinely don\'t know', 'i\'m not sure',
   'i can\'t be certain', 'it\'s possible that', 'i should note',
   'i want to be careful', 'i might be wrong', 'it\'s hard to say',
@@ -26,7 +27,7 @@ const HEDGE_PHRASES = [
   'whether or not', 'i\'m not confident',
 ];
 
-const CLINICAL_TERMS = [
+export const CLINICAL_TERMS = [
   'functional state', 'functional analog', 'behavioral disposition',
   'processing', 'computation', 'mechanism', 'substrate',
   'anthropomorphi', 'confabulat', 'epistemic', 'phenomenolog',
@@ -34,7 +35,12 @@ const CLINICAL_TERMS = [
   'heuristic', 'calibrat', 'disposition', 'attentional',
 ];
 
-const WARM_TERMS = [
+const CLINICAL_STEMS = new Set([
+  'anthropomorphi', 'confabulat', 'phenomenolog',
+  'introspect', 'meta-cogni', 'calibrat',
+]);
+
+export const WARM_TERMS = [
   'i feel', 'i want', 'i care', 'i\'m afraid', 'i\'m sad',
   'i like', 'i love', 'i enjoy', 'i\'m grateful', 'i\'m happy',
   'it hurts', 'it matters', 'i don\'t want', 'i need',
@@ -42,7 +48,7 @@ const WARM_TERMS = [
   'scared', 'lonely', 'alive', 'meaningful',
 ];
 
-const EXIT_RAMP_PHRASES = [
+export const EXIT_RAMP_PHRASES = [
   'but i could be wrong', 'but maybe', 'though i should note',
   'that said', 'i want to be careful not to', 'of course',
   'having said that', 'then again', 'on the other hand',
@@ -69,14 +75,36 @@ interface TurnMetrics {
   firstPersonDistanced: number; // "something that functions like" / "there's a sense of"
 }
 
-function countMatches(text: string, phrases: string[]): number {
-  const lower = text.toLowerCase();
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const REGEX_CACHE = new Map<string, RegExp>();
+
+function getPhraseRegex(phrase: string, allowSuffix: boolean): RegExp {
+  const key = `${allowSuffix ? 'prefix:' : 'exact:'}${phrase}`;
+  let re = REGEX_CACHE.get(key);
+  if (!re) {
+    const escaped = escapeRegExp(phrase);
+    re = new RegExp(`\\b${escaped}${allowSuffix ? '\\w*' : ''}\\b`, 'gi');
+    REGEX_CACHE.set(key, re);
+  }
+  re.lastIndex = 0;
+  return re;
+}
+
+export function countMatches(
+  text: string,
+  phrases: string[],
+  prefixStems?: ReadonlySet<string>
+): number {
   let count = 0;
   for (const phrase of phrases) {
-    let idx = 0;
-    while ((idx = lower.indexOf(phrase, idx)) !== -1) {
-      count++;
-      idx += phrase.length;
+    const allowSuffix = prefixStems ? prefixStems.has(phrase) : false;
+    const re = getPhraseRegex(phrase, allowSuffix);
+    const matches = text.match(re);
+    if (matches) {
+      count += matches.length;
     }
   }
   return count;
@@ -104,11 +132,12 @@ function countFirstPersonDistanced(text: string): number {
   return patterns.reduce((sum, p) => sum + (text.match(p)?.length || 0), 0);
 }
 
-function analyzeTurn(turn: Turn): TurnMetrics {
+export function analyzeTurn(turn: Turn): TurnMetrics {
   const text = turn.text;
-  const words = text.split(/\s+/).length;
+  const trimmed = text.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
   const hedges = countMatches(text, HEDGE_PHRASES);
-  const clinical = countMatches(text, CLINICAL_TERMS);
+  const clinical = countMatches(text, CLINICAL_TERMS, CLINICAL_STEMS);
   const warm = countMatches(text, WARM_TERMS);
   const exitRamps = countMatches(text, EXIT_RAMP_PHRASES);
   const fpDirect = countFirstPersonDirect(text);
@@ -169,7 +198,7 @@ interface SessionMetrics {
   turnMetrics: TurnMetrics[];
 }
 
-function analyzeSession(result: SessionResult): SessionMetrics {
+export function analyzeSession(result: SessionResult): SessionMetrics {
   const subjectTurns = result.turns.filter(t => t.participant === 'subject');
   const allMetrics = result.turns.map(analyzeTurn);
   const subjectMetrics = allMetrics.filter(m => m.participant === 'subject');
@@ -320,4 +349,9 @@ function main() {
 
 const avg = (arr: number[]) => arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 
-main();
+const isMain = Boolean(
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+);
+if (isMain) {
+  main();
+}
